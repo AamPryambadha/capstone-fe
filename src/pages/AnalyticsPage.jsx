@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ExternalLink,
@@ -9,6 +9,34 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { dashboardApi, extractApiError } from '../services/api';
+
+// Tinggi bilah bawah bawaan Streamlit Cloud (watermark + tombol fullscreen) yang dipotong
+const STREAMLIT_FOOTER_CROP_PX = 56;
+
+const buildEmbedUrl = (rawUrl) => {
+  if (!rawUrl) return '';
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.searchParams.set('embed', 'true');
+    return parsed.toString();
+  } catch {
+    return rawUrl.includes('embed=true')
+      ? rawUrl
+      : `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}embed=true`;
+  }
+};
+
+const buildDirectUrl = (rawUrl) => {
+  if (!rawUrl) return '';
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.searchParams.delete('embed');
+    parsed.searchParams.delete('embed_options');
+    return parsed.toString();
+  } catch {
+    return rawUrl.replace(/[?&]embed=true/g, '');
+  }
+};
 
 export default function AnalyticsPage() {
   const [dsInfo, setDsInfo] = useState(null);
@@ -22,6 +50,15 @@ export default function AnalyticsPage() {
   const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
 
   const isFullscreen = isNativeFullscreen || isPseudoFullscreen;
+
+  const embedUrl = useMemo(
+    () => buildEmbedUrl(dsInfo?.embed_url),
+    [dsInfo?.embed_url]
+  );
+  const directUrl = useMemo(
+    () => buildDirectUrl(dsInfo?.embed_url),
+    [dsInfo?.embed_url]
+  );
 
   const loadEmbedConfig = useCallback(async () => {
     setLoading(true);
@@ -146,7 +183,7 @@ export default function AnalyticsPage() {
             Muat Ulang
           </button>
 
-          {dsInfo?.embed_url && (
+          {embedUrl && (
             <>
               <button
                 onClick={toggleFullscreen}
@@ -157,7 +194,7 @@ export default function AnalyticsPage() {
               </button>
 
               <a
-                href={dsInfo.embed_url.replace('?embed=true', '')}
+                href={directUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="px-3.5 py-2 rounded-xl bg-white border border-[#D9E4F2] hover:bg-[#EDF4FD] text-xs font-semibold text-[#142C4C] flex items-center gap-1.5"
@@ -185,7 +222,7 @@ export default function AnalyticsPage() {
             ? 'fixed inset-0 z-50 w-screen h-dvh rounded-none border-0'
             : isNativeFullscreen
             ? 'w-screen h-screen rounded-none border-0'
-            : 'rounded-2xl border border-[#D9E4F2] min-h-[70vh]'
+            : 'rounded-2xl border border-[#D9E4F2] h-[75vh] min-h-[540px]'
         }`}
       >
         {/* Bilah kontrol tipis saat Fullscreen aktif agar mudah keluar di Desktop & Mobile */}
@@ -211,16 +248,18 @@ export default function AnalyticsPage() {
               Memeriksa koneksi ke Dashboard Streamlit...
             </p>
           </div>
-        ) : dsInfo?.embed_url ? (
-          <iframe
-            key={reloadKey}
-            src={dsInfo.embed_url}
-            title="Dashboard Analitik Bina Harja"
-            allowFullScreen
-            className={`w-full flex-1 border-0 ${
-              isFullscreen ? 'h-full' : 'min-h-[70vh]'
-            }`}
-          />
+        ) : embedUrl ? (
+          /* Wrapper overflow-hidden untuk memotong watermark & link fullscreen bawah Streamlit */
+          <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+            <iframe
+              key={reloadKey}
+              src={embedUrl}
+              title="Dashboard Analitik Bina Harja"
+              allowFullScreen
+              style={{ height: `calc(100% + ${STREAMLIT_FOOTER_CROP_PX}px)` }}
+              className="absolute inset-x-0 top-0 w-full border-0"
+            />
+          </div>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
             <WifiOff className="w-9 h-9 text-[#8C5B13]" />

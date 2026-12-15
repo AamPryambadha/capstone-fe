@@ -65,6 +65,18 @@ export const aiApi = {
     });
     return res.data.data;
   },
+  askCatalog: async (question) => {
+    const res = await apiClient.post('/ai/ask-catalog', {
+      question,
+    });
+    return res.data.data;
+  },
+  analyzeSentiment: async (reviewText) => {
+    const res = await apiClient.post('/ai/analyze-sentiment', {
+      review_text: reviewText,
+    });
+    return res.data.data;
+  },
 };
 
 export const dashboardApi = {

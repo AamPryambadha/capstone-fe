@@ -72,7 +72,15 @@ export default function App() {
   }, [fetchProducts]);
 
   const restockCount = useMemo(
-    () => products.filter((p) => p.stock <= p.min_stock).length,
+    () =>
+      products.filter((p) => {
+        const dsPriority = String(p.restock_priority || '').toUpperCase();
+        return (
+          p.stock <= p.min_stock ||
+          Number(p.recommended_restock_qty_7d || 0) > 0 ||
+          ['KRITIS', 'TINGGI', 'SEDANG'].includes(dsPriority)
+        );
+      }).length,
     [products]
   );
 

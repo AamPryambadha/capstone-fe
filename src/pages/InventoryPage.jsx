@@ -6,6 +6,7 @@ import {
   X,
   AlertTriangle,
   Package,
+  Info,
 } from 'lucide-react';
 import { CATEGORIES, formatRupiah, getStockStatus } from '../data/mockData';
 import { extractApiError } from '../services/api';
@@ -19,6 +20,16 @@ const EMPTY_FORM = {
   sell_price: '',
   stock: '',
   min_stock: '5',
+};
+
+const PREDICTION_TOOLTIP_TEXT =
+  'Berdasarkan prediksi penjualan 7 hari ke depan dan stok aman.';
+
+const PRIORITY_BADGE = {
+  KRITIS: 'bg-[#FDF2F2] text-[#B3463A] border border-[#F5C6C2]',
+  TINGGI: 'bg-[#FFF3E8] text-[#C2510A] border border-[#F8CCA8]',
+  SEDANG: 'bg-[#FEF6E4] text-[#8C5B13] border border-[#F4D99E]',
+  AMAN: 'bg-[#EDF9F1] text-[#1E6B45] border border-[#B8E6CA]',
 };
 
 export default function InventoryPage({
@@ -38,6 +49,9 @@ export default function InventoryPage({
   const [restockTarget, setRestockTarget] = useState(null);
   const [restockQty, setRestockQty] = useState('10');
   const [restockNotes, setRestockNotes] = useState('');
+
+  const [showHeaderTooltip, setShowHeaderTooltip] = useState(false);
+  const [openMobileTooltipId, setOpenMobileTooltipId] = useState(null);
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -62,6 +76,13 @@ export default function InventoryPage({
       return matchCat && matchSearch && matchLow;
     });
   }, [products, category, search, onlyLowStock]);
+
+  const openRestockModal = (product) => {
+    const dsQty = Number(product.recommended_restock_qty_7d || 0);
+    setRestockTarget(product);
+    setRestockQty(String(dsQty > 0 ? dsQty : 10));
+    setRestockNotes('');
+  };
 
   const handleSubmitProduct = async (e) => {
     e.preventDefault();
@@ -107,6 +128,48 @@ export default function InventoryPage({
     }
   };
 
+  const renderRecommendationValue = (p) => {
+    const hasPrediction =
+      p.recommended_restock_qty_7d !== null &&
+      p.recommended_restock_qty_7d !== undefined;
+
+    if (!hasPrediction) {
+      return <span className="text-xs text-[#94A3B8]">—</span>;
+    }
+
+    const qty = Number(p.recommended_restock_qty_7d);
+    const predicted7d =
+      p.predicted_units_7d !== null && p.predicted_units_7d !== undefined
+        ? Number(p.predicted_units_7d)
+        : null;
+    const priorityKey = String(p.restock_priority || '').toUpperCase();
+    const badgeClass =
+      PRIORITY_BADGE[priorityKey] ||
+      'bg-[#EDF4FD] text-[#245BA8] border border-[#D9E4F2]';
+
+    return (
+      <div className="inline-flex flex-col items-center gap-0.5 tabular-nums">
+        <div className="inline-flex items-center gap-1.5">
+          <span className="text-xs font-semibold text-[#142C4C]">
+            {qty > 0 ? `+${qty} ${p.unit}` : `0 ${p.unit}`}
+          </span>
+          {priorityKey && (
+            <span
+              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${badgeClass}`}
+            >
+              {priorityKey}
+            </span>
+          )}
+        </div>
+        {predicted7d !== null && (
+          <span className="text-[10px] text-[#64748B]">
+            Est. laku 7h: {predicted7d}
+          </span>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-5">
       {/* Header */}
@@ -116,7 +179,7 @@ export default function InventoryPage({
             Inventaris Produk
           </h2>
           <p className="text-sm text-[#64748B]">
-            Kelola katalog barang listrik, pantau ambang stok, dan catat restok.
+            Kelola katalog barang listrik, pantau ambang stok, dan lihat rekomendasi restok berbasis prediksi 7 hari.
           </p>
         </div>
         <button
@@ -200,8 +263,8 @@ export default function InventoryPage({
       </div>
 
       {/* Desktop Table */}
-      <div className="hidden md:block bg-white rounded-2xl border border-[#D9E4F2] overflow-hidden">
-        <div className="overflow-x-auto">
+      <div className="hidden md:block bg-white rounded-2xl border border-[#D9E4F2]">
+        <div className="overflow-x-auto rounded-2xl">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-[#F3F6FC] border-b border-[#D9E4F2] text-xs font-semibold text-[#64748B]">
@@ -211,6 +274,32 @@ export default function InventoryPage({
                 <th className="py-3.5 px-4 text-right">Harga Beli</th>
                 <th className="py-3.5 px-4 text-right">Harga Jual</th>
                 <th className="py-3.5 px-4 text-center">Stok</th>
+                <th className="py-3.5 px-4 text-center">
+                  <span className="relative inline-flex items-center justify-center gap-1 group">
+                    <span>Rekomendasi Restok (7 Hari)</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowHeaderTooltip((v) => !v)}
+                      onBlur={() => setShowHeaderTooltip(false)}
+                      title={PREDICTION_TOOLTIP_TEXT}
+                      aria-label={PREDICTION_TOOLTIP_TEXT}
+                      className="inline-flex items-center justify-center p-0.5 rounded-full text-[#245BA8] hover:bg-[#EDF4FD] focus:outline-none cursor-pointer"
+                    >
+                      <Info className="w-3.5 h-3.5" />
+                    </button>
+                    <span
+                      role="tooltip"
+                      className={`pointer-events-none absolute top-full right-0 mt-2 z-30 w-60 rounded-xl bg-[#142C4C] text-white text-[11px] font-medium text-left leading-relaxed px-3 py-2 shadow-lg transition-all duration-150 ${
+                        showHeaderTooltip
+                          ? 'opacity-100 visible translate-y-0'
+                          : 'opacity-0 invisible -translate-y-1 group-hover:opacity-100 group-hover:visible group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:visible group-focus-within:translate-y-0'
+                      }`}
+                    >
+                      {PREDICTION_TOOLTIP_TEXT}
+                      <span className="absolute bottom-full right-3 -mb-1 w-2 h-2 rotate-45 bg-[#142C4C]" />
+                    </span>
+                  </span>
+                </th>
                 <th className="py-3.5 px-4 text-center">Status</th>
                 <th className="py-3.5 px-4 text-right">Aksi</th>
               </tr>
@@ -238,6 +327,9 @@ export default function InventoryPage({
                       <span className="text-xs font-normal text-[#64748B]">{p.unit}</span>
                     </td>
                     <td className="py-3.5 px-4 text-center">
+                      {renderRecommendationValue(p)}
+                    </td>
+                    <td className="py-3.5 px-4 text-center">
                       <span
                         className={`inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${status.className}`}
                       >
@@ -246,7 +338,7 @@ export default function InventoryPage({
                     </td>
                     <td className="py-3.5 px-4 text-right">
                       <button
-                        onClick={() => setRestockTarget(p)}
+                        onClick={() => openRestockModal(p)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EDF4FD] hover:bg-[#245BA8] text-[#245BA8] hover:text-white text-xs font-semibold transition-colors cursor-pointer"
                       >
                         <PackagePlus className="w-3.5 h-3.5" />
@@ -265,6 +357,16 @@ export default function InventoryPage({
       <div className="md:hidden space-y-3">
         {filtered.map((p) => {
           const status = getStockStatus(p.stock, p.min_stock);
+          const hasPrediction =
+            p.recommended_restock_qty_7d !== null &&
+            p.recommended_restock_qty_7d !== undefined;
+          const recQty = hasPrediction ? Number(p.recommended_restock_qty_7d) : null;
+          const priorityKey = String(p.restock_priority || '').toUpperCase();
+          const badgeClass =
+            PRIORITY_BADGE[priorityKey] ||
+            'bg-[#EDF4FD] text-[#245BA8] border border-[#D9E4F2]';
+          const isTooltipOpen = openMobileTooltipId === p.id;
+
           return (
             <div
               key={p.id}
@@ -286,6 +388,47 @@ export default function InventoryPage({
                 </span>
               </div>
 
+              <div className="rounded-xl bg-[#F3F6FC] border border-[#D9E4F2] px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                <span className="relative inline-flex items-center gap-1 text-[#64748B]">
+                  <span>Rekomendasi 7 Hari</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenMobileTooltipId((prev) => (prev === p.id ? null : p.id))
+                    }
+                    onBlur={() => setOpenMobileTooltipId(null)}
+                    aria-label={PREDICTION_TOOLTIP_TEXT}
+                    className="p-0.5 rounded-full text-[#245BA8]"
+                  >
+                    <Info className="w-3.5 h-3.5" />
+                  </button>
+                  {isTooltipOpen && (
+                    <span
+                      role="tooltip"
+                      className="absolute bottom-full left-0 mb-2 z-20 w-56 rounded-xl bg-[#142C4C] text-white text-[11px] font-medium leading-relaxed px-3 py-2 shadow-lg"
+                    >
+                      {PREDICTION_TOOLTIP_TEXT}
+                    </span>
+                  )}
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums text-[#142C4C]">
+                  {!hasPrediction ? (
+                    <span className="text-[#94A3B8]">—</span>
+                  ) : (
+                    <>
+                      <span>{recQty > 0 ? `+${recQty} ${p.unit}` : `0 ${p.unit}`}</span>
+                      {priorityKey && (
+                        <span
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${badgeClass}`}
+                        >
+                          {priorityKey}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </span>
+              </div>
+
               <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#F3F6FC] text-xs">
                 <div>
                   <p className="text-[#64748B]">Harga Jual</p>
@@ -301,7 +444,7 @@ export default function InventoryPage({
                 </div>
                 <div className="flex items-end justify-end">
                   <button
-                    onClick={() => setRestockTarget(p)}
+                    onClick={() => openRestockModal(p)}
                     className="px-3 py-1.5 rounded-lg bg-[#245BA8] text-white font-semibold flex items-center gap-1"
                   >
                     <PackagePlus className="w-3.5 h-3.5" />
@@ -499,6 +642,23 @@ export default function InventoryPage({
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {Number(restockTarget.recommended_restock_qty_7d || 0) > 0 && (
+              <div className="rounded-xl bg-[#EDF4FD] border border-[#D9E4F2] p-3 text-xs text-[#142C4C] tabular-nums">
+                Rekomendasi prediksi 7 hari:{' '}
+                <strong>
+                  +{restockTarget.recommended_restock_qty_7d} {restockTarget.unit}
+                </strong>
+                {restockTarget.predicted_units_7d !== null &&
+                  restockTarget.predicted_units_7d !== undefined && (
+                    <span className="text-[#64748B]">
+                      {' '}
+                      (est. penjualan {restockTarget.predicted_units_7d}{' '}
+                      {restockTarget.unit})
+                    </span>
+                  )}
+              </div>
+            )}
 
             <form onSubmit={handleSubmitRestock} className="space-y-3">
               <div>

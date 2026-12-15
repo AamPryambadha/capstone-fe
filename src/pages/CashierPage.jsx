@@ -2,6 +2,11 @@ import { useMemo, useState } from 'react';
 import {
   Search,
   Sparkles,
+  BookOpen,
+  MessageSquare,
+  Smile,
+  Meh,
+  Frown,
   Plus,
   Minus,
   Trash2,
@@ -15,6 +20,30 @@ import {
 import { CATEGORIES, formatRupiah, getStockStatus } from '../data/mockData';
 import { aiApi, extractApiError } from '../services/api';
 
+const SENTIMENT_STYLES = {
+  positif: {
+    label: 'Positif',
+    badgeClass: 'bg-[#EDF9F1] text-[#1E6B45] border-[#B8E6CA]',
+    barClass: 'bg-[#1E6B45]',
+    panelClass: 'bg-[#EDF9F1]/60 border-[#B8E6CA]',
+    Icon: Smile,
+  },
+  negatif: {
+    label: 'Negatif',
+    badgeClass: 'bg-[#FDF2F2] text-[#B3463A] border-[#F5C6C2]',
+    barClass: 'bg-[#B3463A]',
+    panelClass: 'bg-[#FDF2F2]/60 border-[#F5C6C2]',
+    Icon: Frown,
+  },
+  netral: {
+    label: 'Netral',
+    badgeClass: 'bg-[#FEF6E4] text-[#8C5B13] border-[#F4D99E]',
+    barClass: 'bg-[#8C5B13]',
+    panelClass: 'bg-[#FEF6E4]/60 border-[#F4D99E]',
+    Icon: Meh,
+  },
+};
+
 export default function CashierPage({ products, onCompleteTransaction }) {
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('Semua');
@@ -24,11 +53,26 @@ export default function CashierPage({ products, onCompleteTransaction }) {
   const [notes, setNotes] = useState('');
   const [inputSource, setInputSource] = useState('manual');
 
-  // State interaksi AI (idle | loading | preview | warning | offline)
+  // Tab aktif pada panel Asisten AI ('parse' | 'catalog' | 'sentiment')
+  const [aiTab, setAiTab] = useState('parse');
+
+  // State Tab 1: Catat Transaksi AI (idle | loading | preview | warning | offline)
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiState, setAiState] = useState('idle');
   const [aiPreview, setAiPreview] = useState(null);
   const [aiMessage, setAiMessage] = useState('');
+
+  // State Tab 2: Tanya Katalog RAG (idle | loading | result | warning | offline)
+  const [catalogQuestion, setCatalogQuestion] = useState('');
+  const [catalogState, setCatalogState] = useState('idle');
+  const [catalogResult, setCatalogResult] = useState(null);
+  const [catalogMessage, setCatalogMessage] = useState('');
+
+  // State Tab 3: Analisis Sentimen (idle | loading | result | warning | offline)
+  const [reviewText, setReviewText] = useState('');
+  const [sentimentState, setSentimentState] = useState('idle');
+  const [sentimentResult, setSentimentResult] = useState(null);
+  const [sentimentMessage, setSentimentMessage] = useState('');
 
   // State checkout & struk
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -173,6 +217,103 @@ export default function CashierPage({ products, onCompleteTransaction }) {
     }
   };
 
+  // Memanggil POST /api/v1/ai/ask-catalog
+  const handleAskCatalog = async (e) => {
+    e.preventDefault();
+    const q = catalogQuestion.trim();
+    if (!q) return;
+
+    setCatalogState('loading');
+    setCatalogResult(null);
+    setCatalogMessage('');
+
+    try {
+      const res = await aiApi.askCatalog(q);
+      const matched = Array.isArray(res?.matched_products)
+        ? res.matched_products
+        : [];
+
+      if (res?.status === 'out_of_scope' && matched.length === 0) {
+        setCatalogMessage(
+          res?.answer ||
+            'Pertanyaan berada di luar katalog produk Toko Listrik Bina Harja.'
+        );
+        setCatalogState('warning');
+        return;
+      }
+
+      setCatalogResult({
+        status: res?.status || 'answered',
+        answer: res?.answer || 'Tidak ada jawaban katalog yang ditemukan.',
+        matched_products: matched,
+        response_time_ms: res?.meta?.response_time_ms ?? null,
+      });
+      setCatalogState('result');
+    } catch (err) {
+      const parsed = extractApiError(err, 'Layanan asisten katalog AI sedang tidak tersedia.');
+      if (
+        parsed.status === 503 ||
+        parsed.errorCode === 'AI_SERVICE_UNAVAILABLE' ||
+        parsed.status === 0
+      ) {
+        setCatalogMessage(parsed.message);
+        setCatalogState('offline');
+      } else {
+        setCatalogMessage(parsed.message);
+        setCatalogState('warning');
+      }
+    }
+  };
+
+  // Memanggil POST /api/v1/ai/analyze-sentiment
+  const handleAnalyzeSentiment = async (e) => {
+    e.preventDefault();
+    const text = reviewText.trim();
+    if (text.length < 2) {
+      setSentimentMessage('Teks ulasan minimal terdiri dari 2 karakter.');
+      setSentimentState('warning');
+      return;
+    }
+
+    setSentimentState('loading');
+    setSentimentResult(null);
+    setSentimentMessage('');
+
+    try {
+      const res = await aiApi.analyzeSentiment(text);
+      const rawLabel = String(res?.sentiment || 'netral').toLowerCase();
+      const normalizedLabel =
+        rawLabel === 'positive'
+          ? 'positif'
+          : rawLabel === 'negative'
+            ? 'negatif'
+            : rawLabel === 'neutral'
+              ? 'netral'
+              : rawLabel;
+
+      setSentimentResult({
+        review_text: res?.review_text || text,
+        sentiment: SENTIMENT_STYLES[normalizedLabel] ? normalizedLabel : 'netral',
+        confidence: Number(res?.confidence ?? 0),
+        response_time_ms: res?.meta?.response_time_ms ?? null,
+      });
+      setSentimentState('result');
+    } catch (err) {
+      const parsed = extractApiError(err, 'Layanan analisis sentimen sedang tidak tersedia.');
+      if (
+        parsed.status === 503 ||
+        parsed.errorCode === 'AI_SERVICE_UNAVAILABLE' ||
+        parsed.status === 0
+      ) {
+        setSentimentMessage(parsed.message);
+        setSentimentState('offline');
+      } else {
+        setSentimentMessage(parsed.message);
+        setSentimentState('warning');
+      }
+    }
+  };
+
   const applyAiPreviewToCart = () => {
     if (!aiPreview) return;
     const validItems = aiPreview.items.filter((i) => i.is_registered);
@@ -234,6 +375,11 @@ export default function CashierPage({ products, onCompleteTransaction }) {
     }
   };
 
+  const sentimentConfig = sentimentResult
+    ? SENTIMENT_STYLES[sentimentResult.sentiment] || SENTIMENT_STYLES.netral
+    : null;
+  const SentimentIcon = sentimentConfig?.Icon || Meh;
+
   return (
     <div className="space-y-5">
       {/* Header */}
@@ -242,208 +388,617 @@ export default function CashierPage({ products, onCompleteTransaction }) {
           Kasir Penjualan
         </h2>
         <p className="text-sm text-[#64748B]">
-          Catat transaksi manual atau gunakan asisten teks AI untuk ekstraksi cepat.
+          Catat transaksi manual atau gunakan Asisten AI untuk ekstraksi cepat, tanya katalog, dan analisis sentimen.
         </p>
       </div>
 
-      {/* Kotak Catat Cepat AI */}
-      <section className="bg-white rounded-2xl border border-[#D9E4F2] p-4 sm:p-5 shadow-xs space-y-3">
-        <div className="flex items-center justify-between gap-2">
+      {/* Panel Asisten AI (3 Mode: Catat Transaksi, Tanya Katalog, Analisis Sentimen) */}
+      <section className="bg-white rounded-2xl border border-[#D9E4F2] p-4 sm:p-5 shadow-xs space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <span className="w-7 h-7 rounded-lg bg-[#EDF4FD] text-[#245BA8] flex items-center justify-center">
               <Sparkles className="w-4 h-4" />
             </span>
-            <h3 className="text-sm font-semibold text-[#142C4C]">
-              Catat Cepat dengan AI
-            </h3>
-          </div>
-          <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#F3F6FC] text-[#245BA8] border border-[#D9E4F2]">
-            Terhubung ke AI Service
-          </span>
-        </div>
-
-        <form onSubmit={handleAiParse} className="flex flex-col sm:flex-row gap-2.5">
-          <input
-            type="text"
-            value={aiPrompt}
-            onChange={(e) => setAiPrompt(e.target.value)}
-            placeholder='Contoh: "jual 2 Philip LED 3W bayar QRIS" atau "beli 1 Broco Plafon tunai"'
-            className="flex-1 px-3.5 py-2.5 text-sm rounded-xl bg-[#F3F6FC] border border-[#D9E4F2] focus:outline-none focus:border-[#245BA8] focus:bg-white transition-colors"
-          />
-          <button
-            type="submit"
-            disabled={aiState === 'loading' || !aiPrompt.trim()}
-            className="px-5 py-2.5 rounded-xl bg-[#245BA8] hover:bg-[#1D4B8C] disabled:opacity-50 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
-          >
-            {aiState === 'loading' ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Memproses...
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-4 h-4 text-[#F4CE65]" />
-                Proses AI
-              </>
-            )}
-          </button>
-        </form>
-
-        {/* Contoh cepat ramah UMKM */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <span className="text-[11px] text-[#64748B] font-medium mr-1">
-            Coba contoh:
-          </span>
-          {[
-            'jual 2 Philip LED 3W bayar QRIS',
-            'beli 3 saklar tanam bright-g bayar qris',
-            'beli 5 Broco Plafon tunai',
-          ].map((sample) => (
-            <button
-              key={sample}
-              type="button"
-              onClick={() => setAiPrompt(sample)}
-              className="text-[11px] px-2.5 py-1 rounded-full bg-[#F3F6FC] hover:bg-[#EDF4FD] text-[#245BA8] border border-[#D9E4F2] transition-colors cursor-pointer"
-            >
-              “{sample}”
-            </button>
-          ))}
-        </div>
-
-        {/* State: AI Memproses */}
-        {aiState === 'loading' && (
-          <div className="rounded-xl bg-[#EDF4FD] border border-[#D9E4F2] p-3.5 flex items-center gap-3">
-            <Loader2 className="w-5 h-5 text-[#245BA8] animate-spin shrink-0" />
             <div>
-              <p className="text-sm font-semibold text-[#142C4C]">
-                AI sedang memproses teks transaksi...
-              </p>
-              <p className="text-xs text-[#64748B]">
-                Mencocokkan nama produk dengan katalog dan memverifikasi stok PostgreSQL.
-              </p>
+              <h3 className="text-sm font-semibold text-[#142C4C]">
+                Asisten AI Bina Harja
+              </h3>
             </div>
           </div>
-        )}
 
-        {/* State: Peringatan AI (out_of_scope / tidak lengkap) */}
-        {aiState === 'warning' && (
-          <div className="rounded-xl bg-[#FEF6E4] border border-[#F4D99E] p-3.5 flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <AlertTriangle className="w-5 h-5 text-[#8C5B13] shrink-0 mt-0.5" />
-              <p className="text-xs font-semibold text-[#8C5B13]">{aiMessage}</p>
-            </div>
-            <button
-              onClick={() => setAiState('idle')}
-              className="text-xs font-semibold text-[#8C5B13] hover:underline shrink-0 cursor-pointer"
-            >
-              Tutup
-            </button>
-          </div>
-        )}
-
-        {/* State: AI Tidak Tersedia (503 Fallback) */}
-        {aiState === 'offline' && (
-          <div className="rounded-xl bg-[#FEF6E4] border border-[#F4D99E] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <WifiOff className="w-5 h-5 text-[#8C5B13] shrink-0 mt-0.5" />
-              <div>
-                <p className="text-sm font-semibold text-[#8C5B13]">
-                  Layanan AI sedang tidak tersedia
-                </p>
-                <p className="text-xs text-[#8C5B13]/90 mt-0.5">
-                  {aiMessage ||
-                    'Transaksi tetap bisa dilanjutkan menggunakan katalog kasir manual di bawah.'}
-                </p>
-              </div>
-            </div>
-            <button
-              onClick={() => setAiState('idle')}
-              className="px-3 py-1.5 rounded-lg bg-white border border-[#F4D99E] text-xs font-semibold text-[#8C5B13] hover:bg-[#FEF6E4] self-start sm:self-auto cursor-pointer"
-            >
-              Lanjut Manual
-            </button>
-          </div>
-        )}
-
-        {/* State: Pratinjau Transaksi AI */}
-        {aiState === 'preview' && aiPreview && (
-          <div className="rounded-xl bg-[#EDF4FD] border border-[#245BA8]/30 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="px-2 py-0.5 rounded-md bg-[#245BA8] text-white text-[11px] font-semibold">
-                  Pratinjau AI
-                </span>
-                <span className="text-xs text-[#64748B]">
-                  Metode:{' '}
-                  <strong className="uppercase text-[#142C4C]">
-                    {aiPreview.payment_method}
-                  </strong>
-                </span>
-              </div>
-              <span className="text-sm font-semibold text-[#142C4C] tabular-nums">
-                Total: {formatRupiah(aiPreview.total_amount)}
-              </span>
-            </div>
-
-            <div className="space-y-2">
-              {aiPreview.items.map((item, idx) => (
-                <div
-                  key={`${item.product_id || item.sku || idx}`}
-                  className={`rounded-xl bg-white p-3 border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                    item.stock_sufficient && item.is_registered
-                      ? 'border-[#D9E4F2]'
-                      : 'border-[#B3463A]'
+          {/* Switcher 3 Tab Fitur AI */}
+          <div className="flex flex-wrap items-center gap-1.5 bg-[#F3F6FC] p-1 rounded-xl border border-[#D9E4F2]">
+            {[
+              { id: 'parse', label: 'Catat Transaksi', Icon: Sparkles },
+              { id: 'catalog', label: 'Tanya Katalog', Icon: BookOpen },
+              { id: 'sentiment', label: 'Analisis Sentimen', Icon: MessageSquare },
+            ].map(({ id, label, Icon }) => {
+              const active = aiTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setAiTab(id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#245BA8] text-white shadow-xs'
+                      : 'text-[#64748B] hover:text-[#142C4C] hover:bg-white/70'
                   }`}
                 >
-                  <div>
-                    <p className="text-sm font-semibold text-[#142C4C]">
-                      {item.name}{' '}
-                      {item.sku && (
-                        <span className="text-xs font-normal text-[#64748B]">
-                          ({item.sku})
-                        </span>
-                      )}
-                    </p>
-                    <p className="text-xs text-[#64748B] tabular-nums">
-                      {item.quantity} × {formatRupiah(item.unit_price)} · Stok tersedia:{' '}
-                      {item.available_stock}
-                    </p>
-                    {(!item.stock_sufficient ||
-                      !item.is_registered ||
-                      item.warning_message) && (
-                      <p className="text-xs font-semibold text-[#B3463A] mt-1 flex items-center gap-1">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        {item.warning_message ||
-                          (!item.is_registered
-                            ? 'Produk belum terdaftar di inventaris database.'
-                            : `Stok tidak mencukupi (tersedia ${item.available_stock}, diminta ${item.quantity}).`)}
-                      </p>
-                    )}
-                  </div>
-                  <p className="text-sm font-semibold text-[#142C4C] tabular-nums">
-                    {formatRupiah(item.subtotal)}
-                  </p>
-                </div>
+                  <Icon className="w-3.5 h-3.5" />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* ================= TAB 1: CATAT TRANSAKSI AI ================= */}
+        {aiTab === 'parse' && (
+          <div className="space-y-3">
+            <form onSubmit={handleAiParse} className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="text"
+                value={aiPrompt}
+                onChange={(e) => setAiPrompt(e.target.value)}
+                placeholder='Contoh: "jual 2 Philip LED 3W bayar QRIS" atau "beli 1 Broco Plafon tunai"'
+                className="flex-1 px-3.5 py-2.5 text-sm rounded-xl bg-[#F3F6FC] border border-[#D9E4F2] focus:outline-none focus:border-[#245BA8] focus:bg-white transition-colors"
+              />
+              <button
+                type="submit"
+                disabled={aiState === 'loading' || !aiPrompt.trim()}
+                className="px-5 py-2.5 rounded-xl bg-[#245BA8] hover:bg-[#1D4B8C] disabled:opacity-50 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {aiState === 'loading' ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Memproses...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4 text-[#F4CE65]" />
+                    Proses AI
+                  </>
+                )}
+              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="text-[11px] text-[#64748B] font-medium mr-1">
+                Coba contoh:
+              </span>
+              {[
+                'jual 2 Philip LED 3W bayar QRIS',
+                'beli 3 saklar tanam bright-g bayar qris',
+                'beli 5 Broco Plafon tunai',
+              ].map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  onClick={() => setAiPrompt(sample)}
+                  className="text-[11px] px-2.5 py-1 rounded-full bg-[#F3F6FC] hover:bg-[#EDF4FD] text-[#245BA8] border border-[#D9E4F2] transition-colors cursor-pointer"
+                >
+                  “{sample}”
+                </button>
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2">
+            {aiState === 'loading' && (
+              <div className="rounded-xl bg-[#EDF4FD] border border-[#D9E4F2] p-3.5 flex items-center gap-3">
+                <Loader2 className="w-5 h-5 text-[#245BA8] animate-spin shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold text-[#142C4C]">
+                    AI sedang memproses teks transaksi...
+                  </p>
+                  <p className="text-xs text-[#64748B]">
+                    Mencocokkan nama produk dengan katalog dan memverifikasi stok PostgreSQL.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {aiState === 'warning' && (
+              <div className="rounded-xl bg-[#FEF6E4] border border-[#F4D99E] p-3.5 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-5 h-5 text-[#8C5B13] shrink-0 mt-0.5" />
+                  <p className="text-xs font-semibold text-[#8C5B13]">{aiMessage}</p>
+                </div>
+                <button
+                  onClick={() => setAiState('idle')}
+                  className="text-xs font-semibold text-[#8C5B13] hover:underline shrink-0 cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            )}
+
+            {aiState === 'offline' && (
+              <div className="rounded-xl bg-[#FEF6E4] border border-[#F4D99E] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <WifiOff className="w-5 h-5 text-[#8C5B13] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-semibold text-[#8C5B13]">
+                      Layanan AI sedang tidak tersedia
+                    </p>
+                    <p className="text-xs text-[#8C5B13]/90 mt-0.5">
+                      {aiMessage ||
+                        'Transaksi tetap bisa dilanjutkan menggunakan katalog kasir manual di bawah.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setAiState('idle')}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-[#F4D99E] text-xs font-semibold text-[#8C5B13] hover:bg-[#FEF6E4] self-start sm:self-auto cursor-pointer"
+                >
+                  Lanjut Manual
+                </button>
+              </div>
+            )}
+
+            {aiState === 'preview' && aiPreview && (
+              <div className="rounded-xl bg-[#EDF4FD] border border-[#245BA8]/30 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-md bg-[#245BA8] text-white text-[11px] font-semibold">
+                      Pratinjau AI
+                    </span>
+                    <span className="text-xs text-[#64748B]">
+                      Metode:{' '}
+                      <strong className="uppercase text-[#142C4C]">
+                        {aiPreview.payment_method}
+                      </strong>
+                    </span>
+                  </div>
+                  <span className="text-sm font-semibold text-[#142C4C] tabular-nums">
+                    Total: {formatRupiah(aiPreview.total_amount)}
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  {aiPreview.items.map((item, idx) => (
+                    <div
+                      key={`${item.product_id || item.sku || idx}`}
+                      className={`rounded-xl bg-white p-3 border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                        item.stock_sufficient && item.is_registered
+                          ? 'border-[#D9E4F2]'
+                          : 'border-[#B3463A]'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-sm font-semibold text-[#142C4C]">
+                          {item.name}{' '}
+                          {item.sku && (
+                            <span className="text-xs font-normal text-[#64748B]">
+                              ({item.sku})
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-xs text-[#64748B] tabular-nums">
+                          {item.quantity} × {formatRupiah(item.unit_price)} · Stok tersedia:{' '}
+                          {item.available_stock}
+                        </p>
+                        {(!item.stock_sufficient ||
+                          !item.is_registered ||
+                          item.warning_message) && (
+                          <p className="text-xs font-semibold text-[#B3463A] mt-1 flex items-center gap-1">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            {item.warning_message ||
+                              (!item.is_registered
+                                ? 'Produk belum terdaftar di inventaris database.'
+                                : `Stok tidak mencukupi (tersedia ${item.available_stock}, diminta ${item.quantity}).`)}
+                          </p>
+                        )}
+                      </div>
+                      <p className="text-sm font-semibold text-[#142C4C] tabular-nums">
+                        {formatRupiah(item.subtotal)}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    onClick={() => {
+                      setAiState('idle');
+                      setAiPreview(null);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-white border border-[#D9E4F2] text-xs font-semibold text-[#142C4C] hover:bg-[#F3F6FC] cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    onClick={applyAiPreviewToCart}
+                    className="px-4 py-2 rounded-xl bg-[#245BA8] hover:bg-[#1D4B8C] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Terapkan ke Keranjang
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= TAB 2: TANYA KATALOG (RAG) ================= */}
+        {aiTab === 'catalog' && (
+          <div className="space-y-3">
+            <form onSubmit={handleAskCatalog} className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="text"
+                value={catalogQuestion}
+                onChange={(e) => setCatalogQuestion(e.target.value)}
+                placeholder='Tanya stok, harga, atau rekomendasi produk (contoh: "Ada lampu LED apa saja?")'
+                className="flex-1 px-3.5 py-2.5 text-sm rounded-xl bg-[#F3F6FC] border border-[#D9E4F2] focus:outline-none focus:border-[#245BA8] focus:bg-white transition-colors"
+              />
               <button
-                onClick={() => {
-                  setAiState('idle');
-                  setAiPreview(null);
-                }}
-                className="px-3.5 py-2 rounded-xl bg-white border border-[#D9E4F2] text-xs font-semibold text-[#142C4C] hover:bg-[#F3F6FC] cursor-pointer"
+                type="submit"
+                disabled={catalogState === 'loading' || !catalogQuestion.trim()}
+                className="px-5 py-2.5 rounded-xl bg-[#245BA8] hover:bg-[#1D4B8C] disabled:opacity-50 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
               >
-                Batal
+                {catalogState === 'loading' ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Mencari...
+                  </>
+                ) : (
+                  <>
+                    <BookOpen className="w-4 h-4 text-[#F4CE65]" />
+                    Tanya AI
+                  </>
+                )}
               </button>
-              <button
-                onClick={applyAiPreviewToCart}
-                className="px-4 py-2 rounded-xl bg-[#245BA8] hover:bg-[#1D4B8C] text-white text-xs font-semibold cursor-pointer"
-              >
-                Terapkan ke Keranjang
-              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="text-[11px] text-[#64748B] font-medium mr-1">
+                Coba tanya:
+              </span>
+              {[
+                'Ada lampu LED apa saja dan berapa harganya?',
+                'Rekomendasi saklar atau stop kontak yang tersedia',
+                'Berapa harga fitting lampu Broco?',
+              ].map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  onClick={() => setCatalogQuestion(sample)}
+                  className="text-[11px] px-2.5 py-1 rounded-full bg-[#F3F6FC] hover:bg-[#EDF4FD] text-[#245BA8] border border-[#D9E4F2] transition-colors cursor-pointer"
+                >
+                  “{sample}”
+                </button>
+              ))}
             </div>
+
+            {catalogState === 'loading' && (
+              <div className="rounded-xl bg-[#EDF4FD] border border-[#D9E4F2] p-3.5 flex items-center gap-3">
+                <Loader2 className="w-5 h-5 text-[#245BA8] animate-spin shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold text-[#142C4C]">
+                    Menelusuri katalog dengan AI (RAG)...
+                  </p>
+                  <p className="text-xs text-[#64748B]">
+                    Mencari produk paling relevan beserta harga jual dan stok terbaru.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {catalogState === 'warning' && (
+              <div className="rounded-xl bg-[#FEF6E4] border border-[#F4D99E] p-3.5 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-5 h-5 text-[#8C5B13] shrink-0 mt-0.5" />
+                  <p className="text-xs font-semibold text-[#8C5B13] whitespace-pre-line">
+                    {catalogMessage}
+                  </p>
+                </div>
+                <button
+                  onClick={() => setCatalogState('idle')}
+                  className="text-xs font-semibold text-[#8C5B13] hover:underline shrink-0 cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            )}
+
+            {catalogState === 'offline' && (
+              <div className="rounded-xl bg-[#FEF6E4] border border-[#F4D99E] p-3.5 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <WifiOff className="w-5 h-5 text-[#8C5B13] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-semibold text-[#8C5B13]">
+                      Asisten Katalog AI sedang tidak tersedia
+                    </p>
+                    <p className="text-xs text-[#8C5B13]/90 mt-0.5">
+                      {catalogMessage ||
+                        'Silakan gunakan kolom pencarian katalog produk di bawah.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setCatalogState('idle')}
+                  className="text-xs font-semibold text-[#8C5B13] hover:underline shrink-0 cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            )}
+
+            {catalogState === 'result' && catalogResult && (
+              <div className="rounded-xl bg-[#EDF4FD] border border-[#245BA8]/30 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-md bg-[#245BA8] text-white text-[11px] font-semibold">
+                      Jawaban RAG Katalog
+                    </span>
+                    {catalogResult.response_time_ms !== null && (
+                      <span className="text-[11px] text-[#64748B] tabular-nums">
+                        {catalogResult.response_time_ms} ms
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    onClick={() => {
+                      setCatalogState('idle');
+                      setCatalogResult(null);
+                    }}
+                    className="text-xs font-semibold text-[#245BA8] hover:underline cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                </div>
+
+                <p className="text-xs sm:text-sm text-[#142C4C] leading-relaxed whitespace-pre-line bg-white rounded-xl p-3.5 border border-[#D9E4F2]">
+                  {catalogResult.answer}
+                </p>
+
+                {catalogResult.matched_products.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-[#142C4C]">
+                      Produk Relevan ({catalogResult.matched_products.length})
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {catalogResult.matched_products.map((item, idx) => {
+                        const dbProduct = products.find(
+                          (p) =>
+                            p.id === item.product_id ||
+                            (item.sku && p.sku === item.sku)
+                        );
+                        const liveStock = dbProduct
+                          ? dbProduct.stock
+                          : item.available_stock ?? 0;
+                        const liveMinStock = dbProduct
+                          ? dbProduct.min_stock
+                          : item.min_stock ?? 5;
+                        const livePrice = dbProduct
+                          ? dbProduct.sell_price
+                          : item.price;
+                        const liveUnit = dbProduct
+                          ? dbProduct.unit
+                          : item.unit || 'pcs';
+                        const stockStatus = getStockStatus(liveStock, liveMinStock);
+                        const inCart = dbProduct
+                          ? cart.find((c) => c.product_id === dbProduct.id)
+                          : null;
+                        const canAdd = Boolean(dbProduct) && liveStock > 0;
+
+                        return (
+                          <div
+                            key={`${item.sku || item.product_id || idx}`}
+                            className="rounded-xl bg-white p-3 border border-[#D9E4F2] flex flex-col justify-between gap-2.5"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold text-[#64748B]">
+                                  {item.sku || '-'} · {item.category}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${stockStatus.className}`}
+                                >
+                                  {liveStock <= 0
+                                    ? 'Habis'
+                                    : `Stok ${liveStock} ${liveUnit}`}
+                                </span>
+                              </div>
+                              <p className="text-sm font-semibold text-[#142C4C]">
+                                {item.canonical_name}
+                              </p>
+                              {item.retrieval_score !== null && (
+                                <p className="text-[11px] text-[#64748B] tabular-nums">
+                                  Relevansi AI: {Math.round(item.retrieval_score * 100)}%
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex items-center justify-between pt-2 border-t border-[#F3F6FC]">
+                              <span className="text-sm font-semibold text-[#142C4C] tabular-nums">
+                                {formatRupiah(livePrice)}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={!canAdd}
+                                onClick={() => dbProduct && addToCart(dbProduct)}
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors ${
+                                  canAdd
+                                    ? 'bg-[#245BA8] hover:bg-[#1D4B8C] text-white cursor-pointer'
+                                    : 'bg-[#F3F6FC] text-[#94A3B8] border border-[#D9E4F2] cursor-not-allowed'
+                                }`}
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                {inCart ? `Tambah (${inCart.quantity})` : 'Keranjang'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= TAB 3: ANALISIS SENTIMEN ================= */}
+        {aiTab === 'sentiment' && (
+          <div className="space-y-3">
+            <form
+              onSubmit={handleAnalyzeSentiment}
+              className="flex flex-col sm:flex-row gap-2.5"
+            >
+              <input
+                type="text"
+                value={reviewText}
+                onChange={(e) => setReviewText(e.target.value)}
+                placeholder='Masukkan ulasan atau masukan pelanggan (minimal 2 karakter)...'
+                className="flex-1 px-3.5 py-2.5 text-sm rounded-xl bg-[#F3F6FC] border border-[#D9E4F2] focus:outline-none focus:border-[#245BA8] focus:bg-white transition-colors"
+              />
+              <button
+                type="submit"
+                disabled={sentimentState === 'loading' || reviewText.trim().length < 2}
+                className="px-5 py-2.5 rounded-xl bg-[#245BA8] hover:bg-[#1D4B8C] disabled:opacity-50 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {sentimentState === 'loading' ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Menganalisis...
+                  </>
+                ) : (
+                  <>
+                    <MessageSquare className="w-4 h-4 text-[#F4CE65]" />
+                    Cek Sentimen
+                  </>
+                )}
+              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="text-[11px] text-[#64748B] font-medium mr-1">
+                Coba contoh:
+              </span>
+              {[
+                'Lampu LED terang banget dan pelayanan kasir ramah',
+                'Antrian agak lama tapi barangnya lengkap',
+                'Kabelnya cepat panas dan kemasan kurang rapi',
+              ].map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  onClick={() => setReviewText(sample)}
+                  className="text-[11px] px-2.5 py-1 rounded-full bg-[#F3F6FC] hover:bg-[#EDF4FD] text-[#245BA8] border border-[#D9E4F2] transition-colors cursor-pointer"
+                >
+                  “{sample}”
+                </button>
+              ))}
+            </div>
+
+            {sentimentState === 'loading' && (
+              <div className="rounded-xl bg-[#EDF4FD] border border-[#D9E4F2] p-3.5 flex items-center gap-3">
+                <Loader2 className="w-5 h-5 text-[#245BA8] animate-spin shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold text-[#142C4C]">
+                    Menganalisis sentimen ulasan pelanggan...
+                  </p>
+                  <p className="text-xs text-[#64748B]">
+                    Mengklasifikasikan nada ulasan dengan model NLP Bina Harja.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {sentimentState === 'warning' && (
+              <div className="rounded-xl bg-[#FEF6E4] border border-[#F4D99E] p-3.5 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-5 h-5 text-[#8C5B13] shrink-0 mt-0.5" />
+                  <p className="text-xs font-semibold text-[#8C5B13]">
+                    {sentimentMessage}
+                  </p>
+                </div>
+                <button
+                  onClick={() => setSentimentState('idle')}
+                  className="text-xs font-semibold text-[#8C5B13] hover:underline shrink-0 cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            )}
+
+            {sentimentState === 'offline' && (
+              <div className="rounded-xl bg-[#FEF6E4] border border-[#F4D99E] p-3.5 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <WifiOff className="w-5 h-5 text-[#8C5B13] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-semibold text-[#8C5B13]">
+                      Model analisis sentimen sedang tidak tersedia
+                    </p>
+                    <p className="text-xs text-[#8C5B13]/90 mt-0.5">
+                      {sentimentMessage}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setSentimentState('idle')}
+                  className="text-xs font-semibold text-[#8C5B13] hover:underline shrink-0 cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            )}
+
+            {sentimentState === 'result' && sentimentResult && sentimentConfig && (
+              <div
+                className={`rounded-xl border p-4 space-y-3 ${sentimentConfig.panelClass}`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border ${sentimentConfig.badgeClass}`}
+                    >
+                      <SentimentIcon className="w-3.5 h-3.5" />
+                      Sentimen {sentimentConfig.label}
+                    </span>
+                    {sentimentResult.response_time_ms !== null && (
+                      <span className="text-[11px] text-[#64748B] tabular-nums">
+                        {sentimentResult.response_time_ms} ms
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    onClick={() => {
+                      setSentimentState('idle');
+                      setSentimentResult(null);
+                    }}
+                    className="text-xs font-semibold text-[#142C4C] hover:underline cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                </div>
+
+                <p className="text-sm text-[#142C4C] bg-white rounded-xl p-3 border border-[#D9E4F2]">
+                  “{sentimentResult.review_text}”
+                </p>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[#64748B]">
+                      Tingkat Keyakinan Model (Confidence)
+                    </span>
+                    <span className="font-semibold text-[#142C4C] tabular-nums">
+                      {Math.round(sentimentResult.confidence * 100)}%
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-white border border-[#D9E4F2] overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${sentimentConfig.barClass}`}
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(0, Math.round(sentimentResult.confidence * 100))
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -613,7 +1168,7 @@ export default function CashierPage({ products, onCompleteTransaction }) {
                 Keranjang masih kosong
               </p>
               <p className="text-xs text-[#94A3B8] mt-0.5">
-                Pilih barang dari katalog atau gunakan Catat Cepat AI.
+                Pilih barang dari katalog atau gunakan Asisten AI.
               </p>
             </div>
           ) : (
